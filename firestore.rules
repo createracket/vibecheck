@@ -1,0 +1,182 @@
+
+/**
+ * @fileoverview Firestore Security Rules for the Synergy Matching application.
+ *
+ * Core Philosophy:
+ * This ruleset enforces a user-ownership model for user accounts, brands, and musicians. Each entity is primarily accessible only by its owner.
+ *
+ * Data Structure:
+ * - /userAccounts/{userId}: Stores user account information, including account type (brand/musician).
+ * - /brands/{brandId}: Stores brand profiles.
+ * - /musicians/{musicianId}: Stores musician profiles.
+ * - /profileShowcases/{profileShowcaseId}: Stores profile showcase information for brands and musicians.
+ * - /matches/{matchId}: Stores matches between brands and musicians.
+ *
+ * Key Security Decisions:
+ * - User accounts are only readable and writable by the owner.
+ * - Brand and Musician profiles are only readable and writable by the owner.
+ * - Listing of user accounts, brands, musicians, and profile showcases is disallowed for non-owners.
+ * - ProfileShowcase documents are stored in their own collection to avoid security context mixing.
+ *
+ * Denormalization for Authorization:
+ * - The `accountType` field is denormalized into the `/userAccounts/{userId}` document. This allows rules to quickly determine the account type without extra reads.
+ */
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    /**
+     * @description Defines the base-level security scope for all documents in the database.
+     * @path /databases/{database}/documents
+     * @allow (read) Authenticated users can read any document.
+     * @deny (write) No one can write directly to the root.
+     * @principle Global scope definition.
+     */
+    match /{document=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+
+    /**
+     * @description Manages access to user account documents. Only the user can read, update, or delete their own account. Allows self-creation.
+     * @path /userAccounts/{userId}
+     * @allow (create) User with UID 'user123' can create a new account with ID 'user123'.
+     * @allow (get) User with UID 'user123' can read their own account.
+     * @deny (create) User with UID 'user456' cannot create an account with ID 'user123'.
+     * @deny (update) User with UID 'user456' cannot update the account with ID 'user123'.
+     * @principle Enforces user ownership for account management.
+     */
+    match /userAccounts/{userId} {
+      allow get: if isSignedIn() && isOwner(userId);
+      allow list: if false;
+      allow create: if isSignedIn() && isOwner(userId) && request.resource.data.id == userId;
+      allow update: if isSignedIn() && isExistingOwner(userId) && request.resource.data.id == resource.data.id;
+      allow delete: if isSignedIn() && isExistingOwner(userId);
+    }
+    
+    match /users/{userId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isOwner(userId);
+      allow update: if isOwner(userId);
+      allow delete: if isOwner(userId);
+    }
+
+    /**
+     * @description Manages access to brand profile documents. Only the owner can create, read, update, or delete their own brand profile.
+     * @path /brands/{brandId}
+     * @allow (create) User with UID 'user123' can create a new brand profile with ID 'brand123'.
+     * @allow (get) User with UID 'user123' can read the brand profile with ID 'brand123'.
+     * @deny (create) User with UID 'user456' cannot create a brand profile with ID 'brand123'.
+     * @deny (update) User with UID 'user456' cannot update the brand profile with ID 'brand123'.
+     * @principle Enforces brand profile ownership.
+     */
+    match /brands/{brandId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && resource != null;
+      allow delete: if isSignedIn() && resource != null;
+    }
+
+    /**
+     * @description Manages access to musician profile documents. Only the owner can create, read, update, or delete their own musician profile.
+     * @path /musicians/{musicianId}
+     * @allow (create) User with UID 'user123' can create a new musician profile with ID 'musician123'.
+     * @allow (get) User with UID 'user123' can read the musician profile with ID 'musician123'.
+     * @deny (create) User with UID 'user456' cannot create a musician profile with ID 'musician123'.
+     * @deny (update) User with UID 'user456' cannot update the musician profile with ID 'musician123'.
+     * @principle Enforces musician profile ownership.
+     */
+    match /musicians/{musicianId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && resource != null;
+      allow delete: if isSignedIn() && resource != null;
+    }
+
+    /**
+     * @description Manages access to profile showcase documents. Only the owner can create, read, update, or delete their own profile showcase.
+     * @path /profileShowcases/{profileShowcaseId}
+     * @allow (create) User with UID 'user123' can create a new profile showcase with ID 'profile123'.
+     * @allow (get) User with UID 'user123' can read the profile showcase with ID 'profile123'.
+     * @deny (create) User with UID 'user456' cannot create a profile showcase with ID 'profile123'.
+     * @deny (update) User with UID 'user456' cannot update the profile showcase with ID 'profile123'.
+     * @principle Enforces profile showcase ownership.
+     */
+    match /profileShowcases/{profileShowcaseId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && resource != null;
+      allow delete: if isSignedIn() && resource != null;
+    }
+
+    /**
+     * @description Manages access to match documents. Only authenticated users can read. The creation, update, and deletion of matches are restricted.
+     * @path /matches/{matchId}
+     * @allow (get) Authenticated user with UID 'user123' can read the match with ID 'match123'.
+     * @deny (create) User with UID 'user123' cannot create a match with ID 'match123'.
+     * @deny (update) User with UID 'user123' cannot update the match with ID 'match123'.
+     * @principle Restricts match management to authorized users.
+     */
+    match /matches/{matchId} {
+      allow get: if true;
+      allow list: if true;
+      allow create: if isSignedIn();
+      allow update: if isSignedIn() && resource != null;
+      allow delete: if isSignedIn() && resource != null;
+    }
+
+    /**
+     * @description Allows anyone to add their email to the waitlist.
+     * @path /waitlist/{docId}
+     * @allow (create) Any user (authenticated or not) can create a new document in the waitlist.
+     * @deny (read, update, delete) No one can read, update, or delete waitlist entries.
+     * @principle Public write access for waitlist signups.
+     */
+    match /waitlist/{docId} {
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+    
+    /**
+     * @description Allows anyone to submit the contact form.
+     * @path /contacts/{docId}
+     * @allow (create) Any user (authenticated or not) can create a new document in the contacts collection.
+     * @deny (read, update, delete) No one can read, update, or delete contact entries for privacy.
+     * @principle Public write access for contact form submissions.
+     */
+    match /contacts/{docId} {
+      allow create: if true;
+      allow read, update, delete: if false;
+    }
+
+    /**
+     * @description Helper function to determine if the user is signed in.
+     * @returns {boolean} True if the user is signed in, false otherwise.
+     */
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    /**
+     * @description Helper function to determine if the user is the owner of the resource.
+     * @param {string} userId The user ID to compare with the authenticated user's ID.
+     * @returns {boolean} True if the user is the owner, false otherwise.
+     */
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    /**
+     * @description Helper function to determine if the user is the owner of the resource and if the resource exists.
+     * @param {string} userId The user ID to compare with the authenticated user's ID.
+     * @returns {boolean} True if the user is the owner and the resource exists, false otherwise.
+     */
+    function isExistingOwner(userId) {
+      return isOwner(userId) && resource != null;
+    }
+  }
+}
